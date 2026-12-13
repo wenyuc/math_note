@@ -4,10 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>数学笔记</title>
-    <!-- MathJax for LaTeX rendering -->
-    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
-    <!-- marked for Markdown rendering -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script>
         // Configure MathJax to process formulas on page load
         window.MathJax = {
@@ -20,6 +16,10 @@
             }
         };
     </script>
+    <!-- MathJax for LaTeX rendering -->
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <!-- marked for Markdown rendering -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <style>
         * {
             margin: 0;
@@ -269,7 +269,7 @@
         #previewContent h4 { font-size: 1.1em; }
 
         #previewContent p {
-            margin: 0.35em 0;
+            margin: 2.0em 0;
         }
 
         #previewContent ul,
@@ -896,6 +896,8 @@
         // Base directory for relative image paths (set when loading a file)
         let imageBaseDir = '';
         let selectedImageIndex = null;
+        let previewUpdateTimer = null;
+        let mathJaxPollTimer = null;
 
         // Update line numbers
         function updateLineNumbers() {
@@ -928,6 +930,10 @@
 
         // Update preview with Markdown + MathJax rendering
         function updatePreview() {
+            if (previewUpdateTimer) {
+                clearTimeout(previewUpdateTimer);
+                previewUpdateTimer = null;
+            }
             let content = editor.value;
 
             const mathStore = [];
@@ -997,6 +1003,9 @@
                 return mathStore[Number(i)];
             });
 
+            if (window.MathJax && window.MathJax.typesetClear) {
+                window.MathJax.typesetClear([previewContent]);
+            }
             previewContent.innerHTML = content;
             previewContent.querySelectorAll('img[data-note-image-index]').forEach((image) => {
                 if (Number(image.dataset.noteImageIndex) === selectedImageIndex) {
@@ -1109,13 +1118,27 @@
 
         // Typeset math, waiting for the async MathJax library if needed
         function typesetMath() {
-            if (window.MathJax && MathJax.typesetPromise) {
-                MathJax.typesetPromise([previewContent])
+            if (window.MathJax && window.MathJax.typesetPromise) {
+                if (mathJaxPollTimer) clearTimeout(mathJaxPollTimer);
+                mathJaxPollTimer = null;
+                window.MathJax.typesetPromise([previewContent])
                     .then(() => requestAnimationFrame(syncHeights))
                     .catch((err) => console.error('MathJax rendering failed:', err));
-            } else {
-                setTimeout(typesetMath, 200);
+            } else if (!mathJaxPollTimer) {
+                mathJaxPollTimer = setTimeout(() => {
+                    mathJaxPollTimer = null;
+                    typesetMath();
+                }, 200);
             }
+        }
+
+        function schedulePreviewUpdate() {
+            clearTimeout(previewUpdateTimer);
+            previewUpdateTimer = setTimeout(() => {
+                previewUpdateTimer = null;
+                updatePreview();
+                syncHeights();
+            }, 120);
         }
 
         // Save note
@@ -1349,8 +1372,7 @@
         // Event listeners
         editor.addEventListener('input', () => {
             selectedImageIndex = null;
-            updatePreview();
-            syncHeights();
+            schedulePreviewUpdate();
         });
         editorScale.addEventListener('change', applyEditorScale);
         previewScale.addEventListener('change', applyPreviewScale);
