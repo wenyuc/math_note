@@ -3,4 +3,5 @@ uploads/
 *.html
 *.txt
 *.log
-
+.DS_Store
+.gitignore

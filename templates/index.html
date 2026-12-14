@@ -408,6 +408,16 @@
             box-shadow: 0 5px 15px rgba(79, 172, 254, 0.4);
         }
 
+        .btn-clear {
+            background: linear-gradient(135deg, #6c757d 0%, #495057 100%);
+            color: white;
+        }
+
+        .btn-clear:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(73, 80, 87, 0.4);
+        }
+
         /* Filename input */
         .filename-input-container {
             margin-bottom: 10px;
@@ -862,6 +872,9 @@
             <button class="btn btn-save" onclick="saveNote()">
                 💾 保存笔记
             </button>
+            <button class="btn btn-clear" onclick="clearEditor()">
+                🗑 清空编辑区
+            </button>
             <button class="btn btn-image" onclick="document.getElementById('imageInput').click()">
                 📷 图片识别导入
             </button>
@@ -926,6 +939,16 @@
             updatePreview();
             updateLineNumbers();
             syncHeights();
+        }
+
+        function clearEditor() {
+            if (editor.value && !confirm('确定清空编辑区的全部内容吗？')) {
+                return;
+            }
+
+            editor.value = '';
+            editor.dispatchEvent(new Event('input', { bubbles: true }));
+            editor.focus();
         }
 
         // Update preview with Markdown + MathJax rendering
