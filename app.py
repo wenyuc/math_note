@@ -2,13 +2,14 @@ from flask import Flask, render_template, request, jsonify, send_file, send_from
 import os
 import uuid
 from datetime import datetime
+from urllib.parse import quote
 
 app = Flask(__name__)
 
 # Ensure upload directory exists
-UPLOAD_FOLDER = 'uploads'
-if not os.path.exists(UPLOAD_FOLDER):
-    os.makedirs(UPLOAD_FOLDER)
+UPLOAD_FOLDER = os.path.join(app.root_path, 'uploads')
+ILLUSTRATIONS_FOLDER = os.path.join(UPLOAD_FOLDER, 'illustrates')
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 @app.route('/')
 def index():
@@ -223,6 +224,31 @@ def upload_note_image():
         return jsonify({
             'success': False,
             'message': f'图片上传失败：{str(e)}'
+        }), 500
+
+@app.route('/illustrations', methods=['GET'])
+def list_illustrations():
+    """List images available in the default note illustration directory."""
+    try:
+        os.makedirs(ILLUSTRATIONS_FOLDER, exist_ok=True)
+        allowed_extensions = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'}
+        images = []
+        for filename in os.listdir(ILLUSTRATIONS_FOLDER):
+            filepath = os.path.join(ILLUSTRATIONS_FOLDER, filename)
+            if os.path.isfile(filepath) and os.path.splitext(filename)[1].lower() in allowed_extensions:
+                images.append({
+                    'filename': filename,
+                    'image_url': f'/uploads/illustrates/{quote(filename)}'
+                })
+        images.sort(key=lambda image: image['filename'].casefold())
+        return jsonify({
+            'success': True,
+            'images': images
+        })
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'message': f'读取插图目录失败：{str(e)}'
         }), 500
 
 @app.route('/uploads/<path:filename>')

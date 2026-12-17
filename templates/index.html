@@ -20,6 +20,8 @@
     <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
     <!-- marked for Markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
     <style>
         * {
             margin: 0;
@@ -479,6 +481,100 @@
             margin-bottom: 0;
         }
 
+        .editor-header .btn-export {
+            padding: 6px 10px;
+            font-size: 12px;
+            gap: 4px;
+            white-space: nowrap;
+            background: #eef2ff;
+            color: #4338ca;
+        }
+
+        .editor-header .btn-export:hover {
+            background: #e0e7ff;
+        }
+
+        .editor-header .btn-export:disabled {
+            cursor: wait;
+            opacity: 0.65;
+        }
+
+        .illustration-dialog {
+            width: min(760px, calc(100vw - 32px));
+            max-height: 85vh;
+            padding: 20px;
+            border: 0;
+            border-radius: 12px;
+            box-shadow: 0 16px 48px rgba(0, 0, 0, 0.25);
+        }
+
+        .illustration-dialog::backdrop {
+            background: rgba(15, 23, 42, 0.45);
+        }
+
+        .illustration-dialog-header,
+        .illustration-dialog-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .illustration-dialog-header h2 {
+            font-size: 18px;
+        }
+
+        .illustration-dialog-description {
+            margin: 8px 0 16px;
+            color: #64748b;
+            font-size: 13px;
+        }
+
+        .illustration-gallery {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+            gap: 12px;
+            max-height: 55vh;
+            overflow-y: auto;
+            padding: 2px;
+        }
+
+        .illustration-card {
+            display: flex;
+            min-width: 0;
+            flex-direction: column;
+            gap: 8px;
+            padding: 8px;
+            border: 1px solid #dbe2ea;
+            border-radius: 8px;
+            background: #fff;
+            cursor: pointer;
+            text-align: left;
+        }
+
+        .illustration-card:hover {
+            border-color: #6366f1;
+            background: #f8faff;
+        }
+
+        .illustration-card img {
+            width: 100%;
+            height: 110px;
+            object-fit: contain;
+            background: #f8fafc;
+        }
+
+        .illustration-card span {
+            overflow-wrap: anywhere;
+            color: #334155;
+            font-size: 12px;
+        }
+
+        .illustration-dialog-footer {
+            justify-content: flex-end;
+            margin-top: 16px;
+        }
+
         .scale-control {
             display: inline-flex;
             align-items: center;
@@ -816,7 +912,7 @@
                             <option value="1.5">150%</option>
                         </select>
                     </label>
-                    <button class="btn btn-image" onclick="document.getElementById('noteImageInput').click()" title="选择图片并插入 Markdown 图片语法">
+                    <button class="btn btn-image" onclick="openIllustrationPicker()" title="从 uploads/illustrates 选择图片">
                         📷 插入图片
                     </button>
                     <input type="file" id="noteImageInput" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" onchange="handleNoteImageUpload(event)">
@@ -844,6 +940,12 @@
                             <option value="1.5">150%</option>
                         </select>
                     </label>
+                    <button class="btn btn-export" id="exportPdfButton" onclick="exportPreview('pdf')" title="导出 PDF 并选择保存位置">
+                        导出 PDF
+                    </button>
+                    <button class="btn btn-export" id="exportPngButton" onclick="exportPreview('png')" title="导出 PNG 并选择保存位置">
+                        导出 PNG
+                    </button>
                 </div>
             </div>
         </div>
@@ -897,6 +999,19 @@
         </div>
     </div>
 
+    <dialog id="illustrationDialog" class="illustration-dialog" aria-labelledby="illustrationDialogTitle">
+        <div class="illustration-dialog-header">
+            <h2 id="illustrationDialogTitle">选择插图</h2>
+            <button type="button" class="btn btn-refresh" onclick="closeIllustrationPicker()" aria-label="关闭">✕</button>
+        </div>
+        <p class="illustration-dialog-description">默认目录：uploads/illustrates。点击图片即可插入；也可从本机选择其他图片。</p>
+        <div id="illustrationGallery" class="illustration-gallery"></div>
+        <div class="illustration-dialog-footer">
+            <button type="button" class="btn btn-image" onclick="chooseLocalNoteImage()">从本机选择其他图片</button>
+            <button type="button" class="btn btn-refresh" onclick="closeIllustrationPicker()">关闭</button>
+        </div>
+    </dialog>
+
     <script>
         const editor = document.getElementById('mathEditor');
         const previewContent = document.getElementById('previewContent');
@@ -911,6 +1026,7 @@
         let selectedImageIndex = null;
         let previewUpdateTimer = null;
         let mathJaxPollTimer = null;
+        let mathJaxTypesetPromise = Promise.resolve();
 
         // Update line numbers
         function updateLineNumbers() {
@@ -1009,6 +1125,14 @@
                 imgHtml += '>';
                 imgStore.push(imgHtml);
                 return '%%%IMG' + (imgStore.length - 1) + '%%%';
+            });
+
+            content = content.replace(/<div\b[^>]*>\s*<\/div>/gi, (spacer) => {
+                const styleMatch = spacer.match(/\bstyle\s*=\s*(["'])(.*?)\1/i);
+                if (!styleMatch || !/(?:^|;)\s*height\s*:/i.test(styleMatch[2])) {
+                    return spacer;
+                }
+                return '\n\n' + spacer + '\n\n';
             });
 
             // 3. Render Markdown
@@ -1139,12 +1263,88 @@
             }
         }
 
+        async function openIllustrationPicker() {
+            const dialog = document.getElementById('illustrationDialog');
+            const gallery = document.getElementById('illustrationGallery');
+            gallery.replaceChildren();
+            const loading = document.createElement('p');
+            loading.className = 'loading-text';
+            loading.textContent = '正在读取插图目录...';
+            gallery.appendChild(loading);
+            dialog.showModal();
+
+            try {
+                const response = await fetch('/illustrations');
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.message || '读取插图目录失败');
+                }
+
+                gallery.replaceChildren();
+                if (!result.images.length) {
+                    const empty = document.createElement('p');
+                    empty.className = 'loading-text';
+                    empty.textContent = 'uploads/illustrates 中没有可用图片';
+                    gallery.appendChild(empty);
+                    return;
+                }
+
+                result.images.forEach((image) => {
+                    const card = document.createElement('button');
+                    card.type = 'button';
+                    card.className = 'illustration-card';
+                    card.addEventListener('click', () => insertIllustration(image));
+
+                    const preview = document.createElement('img');
+                    preview.src = image.image_url;
+                    preview.alt = image.filename;
+                    const caption = document.createElement('span');
+                    caption.textContent = image.filename;
+                    card.append(preview, caption);
+                    gallery.appendChild(card);
+                });
+            } catch (error) {
+                gallery.replaceChildren();
+                const message = document.createElement('p');
+                message.className = 'loading-text';
+                message.textContent = `读取插图目录失败：${error.message}`;
+                gallery.appendChild(message);
+            }
+        }
+
+        function insertIllustration(image) {
+            const alt = image.filename.replace(/[\[\]\r\n]/g, ' ');
+            const imageUrl = `/uploads/illustrates/${encodeURIComponent(image.filename)}`;
+            const markdown = `![${alt}](${imageUrl}){width=50px height=50px}`;
+            const start = editor.selectionStart;
+            editor.value = editor.value.substring(0, start) + markdown + editor.value.substring(editor.selectionEnd);
+            editor.focus();
+            editor.setSelectionRange(start + markdown.length, start + markdown.length);
+            document.getElementById('illustrationDialog').close();
+            updatePreview();
+            syncHeights();
+            showStatus('✅ 插图已插入', 'success');
+        }
+
+        function chooseLocalNoteImage() {
+            closeIllustrationPicker();
+            document.getElementById('noteImageInput').click();
+        }
+
+        function closeIllustrationPicker() {
+            const dialog = document.getElementById('illustrationDialog');
+            if (dialog.open) {
+                dialog.close();
+            }
+        }
+
         // Typeset math, waiting for the async MathJax library if needed
         function typesetMath() {
             if (window.MathJax && window.MathJax.typesetPromise) {
                 if (mathJaxPollTimer) clearTimeout(mathJaxPollTimer);
                 mathJaxPollTimer = null;
-                window.MathJax.typesetPromise([previewContent])
+                mathJaxTypesetPromise = window.MathJax.typesetPromise([previewContent]);
+                mathJaxTypesetPromise
                     .then(() => requestAnimationFrame(syncHeights))
                     .catch((err) => console.error('MathJax rendering failed:', err));
             } else if (!mathJaxPollTimer) {
@@ -1152,6 +1352,214 @@
                     mathJaxPollTimer = null;
                     typesetMath();
                 }, 200);
+            }
+        }
+
+        async function waitForPreviewMath() {
+            const timeoutAt = Date.now() + 10000;
+            while (!(window.MathJax && window.MathJax.typesetPromise)) {
+                if (Date.now() >= timeoutAt) {
+                    throw new Error('公式渲染库加载超时，请检查网络后重试');
+                }
+                await new Promise((resolve) => setTimeout(resolve, 100));
+            }
+            if (mathJaxPollTimer) {
+                typesetMath();
+            }
+            await mathJaxTypesetPromise;
+        }
+
+        function createPdfBlob(canvas) {
+            if (!window.jspdf || typeof window.jspdf.jsPDF !== 'function') {
+                throw new Error('PDF 导出组件加载失败，请检查网络后重试');
+            }
+
+            const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+            const margin = 12;
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+            const contentWidth = pageWidth - margin * 2;
+            const contentHeight = pageHeight - margin * 2;
+            const maxSliceHeight = Math.floor(canvas.width * contentHeight / contentWidth);
+            const previewRect = previewContent.getBoundingClientRect();
+            const scaleY = canvas.height / previewRect.height;
+            const blockBottoms = Array.from(previewContent.children, (element) =>
+                Math.round((element.getBoundingClientRect().bottom - previewRect.top) * scaleY)
+            );
+            const imageBounds = Array.from(previewContent.querySelectorAll('img'), (image) => {
+                const rect = image.getBoundingClientRect();
+                const top = Math.floor((rect.top - previewRect.top) * scaleY);
+                const bottom = Math.ceil((rect.bottom - previewRect.top) * scaleY);
+                return { top, bottom, height: bottom - top };
+            });
+
+            let start = 0;
+            let pageIndex = 0;
+            while (start < canvas.height) {
+                let end = Math.min(start + maxSliceHeight, canvas.height);
+                if (end < canvas.height) {
+                    const blockEnd = blockBottoms
+                        .filter((bottom) => bottom > start + maxSliceHeight * 0.55 && bottom <= end)
+                        .pop();
+                    if (blockEnd) {
+                        end = blockEnd;
+                    }
+
+                    const crossingImage = imageBounds.find((image) =>
+                        image.top < end && image.bottom > end && image.height <= maxSliceHeight
+                    );
+                    if (crossingImage && crossingImage.top > start + 1) {
+                        end = crossingImage.top;
+                    }
+                }
+                if (end <= start) {
+                    end = Math.min(start + maxSliceHeight, canvas.height);
+                }
+
+                const pageCanvas = document.createElement('canvas');
+                pageCanvas.width = canvas.width;
+                pageCanvas.height = end - start;
+                pageCanvas.getContext('2d').drawImage(
+                    canvas,
+                    0, start, canvas.width, pageCanvas.height,
+                    0, 0, pageCanvas.width, pageCanvas.height
+                );
+                if (pageIndex > 0) {
+                    pdf.addPage();
+                }
+                const imageHeight = pageCanvas.height * contentWidth / canvas.width;
+                pdf.addImage(
+                    pageCanvas.toDataURL('image/jpeg', 0.98),
+                    'JPEG',
+                    margin,
+                    margin,
+                    contentWidth,
+                    imageHeight
+                );
+
+                start = end;
+                pageIndex += 1;
+            }
+
+            return pdf.output('blob');
+        }
+
+        function downloadBlob(blob, filename) {
+            const downloadUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = downloadUrl;
+            link.download = filename;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        }
+
+        async function saveExport(blob, filename, format, fileHandle) {
+            if (!fileHandle) {
+                downloadBlob(blob, `${filename}.${format}`);
+                return null;
+            }
+
+            const writable = await fileHandle.createWritable();
+            try {
+                await writable.write(blob);
+                await writable.close();
+            } catch (error) {
+                await writable.abort();
+                throw error;
+            }
+            return fileHandle.name;
+        }
+
+        async function exportPreview(format) {
+            const buttonId = format === 'pdf' ? 'exportPdfButton' : 'exportPngButton';
+            const button = document.getElementById(buttonId);
+            const originalText = button.textContent;
+            button.disabled = true;
+            button.textContent = '导出中...';
+
+            try {
+                if (format !== 'pdf' && format !== 'png') {
+                    throw new Error('不支持的导出格式');
+                }
+
+                const filename = (document.getElementById('filenameInput').value.trim() || 'math_note')
+                    .replace(/\.md$/i, '')
+                    .replace(/[\\/:*?"<>|]/g, '_')
+                    .replace(/[. ]+$/, '') || 'math_note';
+                let fileHandlePromise = null;
+                if (typeof window.showSaveFilePicker === 'function') {
+                    const mimeType = format === 'pdf' ? 'application/pdf' : 'image/png';
+                    fileHandlePromise = window.showSaveFilePicker({
+                        suggestedName: `${filename}.${format}`,
+                        types: [{
+                            description: format === 'pdf' ? 'PDF 文件' : 'PNG 图片',
+                            accept: { [mimeType]: [`.${format}`] }
+                        }]
+                    });
+                }
+                const fileHandle = fileHandlePromise ? await fileHandlePromise : null;
+
+                if (previewUpdateTimer) {
+                    clearTimeout(previewUpdateTimer);
+                    previewUpdateTimer = null;
+                    updatePreview();
+                    syncHeights();
+                }
+                await waitForPreviewMath();
+                if (document.fonts && document.fonts.ready) {
+                    await document.fonts.ready;
+                }
+                await Promise.all(Array.from(previewContent.querySelectorAll('img')).map((image) => {
+                    if (image.complete) {
+                        return image.naturalWidth
+                            ? Promise.resolve()
+                            : Promise.reject(new Error('预览中的图片加载失败'));
+                    }
+                    return new Promise((resolve, reject) => {
+                        image.addEventListener('load', resolve, { once: true });
+                        image.addEventListener('error', () => reject(new Error('预览中的图片加载失败')), { once: true });
+                    });
+                }));
+
+                if (typeof window.html2canvas !== 'function') {
+                    throw new Error('导出组件加载失败，请检查网络后重试');
+                }
+                // Use the PNG rendering for PDF as well to avoid reflowing MathJax during PDF generation.
+                const canvas = await window.html2canvas(previewContent, {
+                    scale: 2,
+                    useCORS: true,
+                    backgroundColor: '#ffffff',
+                    onclone: (clonedDocument) => {
+                        clonedDocument.querySelectorAll('.note-image-selected').forEach((image) => {
+                            image.classList.remove('note-image-selected');
+                        });
+                    }
+                });
+
+                let blob;
+                if (format === 'pdf') {
+                    blob = createPdfBlob(canvas);
+                } else if (format === 'png') {
+                    blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+                    if (!blob) {
+                        throw new Error('无法生成 PNG 图片');
+                    }
+                }
+
+                const savedFilename = await saveExport(blob, filename, format, fileHandle);
+                const message = fileHandle
+                    ? `✅ 已保存：${savedFilename}`
+                    : `✅ 已导出 ${filename}.${format}；保存位置由浏览器下载设置决定`;
+                showStatus(message, 'success');
+            } catch (error) {
+                if (error.name === 'AbortError') {
+                    return;
+                }
+                console.error('Preview export failed:', error);
+                showStatus(`❌ 导出失败：${error.message}`, 'error');
+            } finally {
+                button.disabled = false;
+                button.textContent = originalText;
             }
         }
 
