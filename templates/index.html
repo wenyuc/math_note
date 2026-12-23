@@ -1490,6 +1490,7 @@
                 if (typeof window.showSaveFilePicker === 'function') {
                     const mimeType = format === 'pdf' ? 'application/pdf' : 'image/png';
                     fileHandlePromise = window.showSaveFilePicker({
+                        id: 'math-note-exports',
                         suggestedName: `${filename}.${format}`,
                         types: [{
                             description: format === 'pdf' ? 'PDF 文件' : 'PNG 图片',
