@@ -17,7 +17,7 @@
         };
     </script>
     <!-- MathJax for LaTeX rendering -->
-    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-svg.js"></script>
     <!-- marked for Markdown rendering -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
@@ -1449,8 +1449,35 @@
             const link = document.createElement('a');
             link.href = downloadUrl;
             link.download = filename;
+            link.style.display = 'none';
+            document.body.appendChild(link);
             link.click();
-            setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+            setTimeout(() => {
+                link.remove();
+                URL.revokeObjectURL(downloadUrl);
+            }, 60000);
+        }
+
+        async function validateExportBlob(blob, format) {
+            if (!blob || blob.size === 0) {
+                throw new Error('导出文件为空，请重试');
+            }
+
+            if (format === 'png') {
+                const signature = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
+                const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+                if (!pngSignature.every((byte, index) => signature[index] === byte)) {
+                    throw new Error('PNG 文件数据无效，无法保存');
+                }
+            } else {
+                const [header, tail] = await Promise.all([
+                    blob.slice(0, 5).text(),
+                    blob.slice(-1024).text()
+                ]);
+                if (header !== '%PDF-' || !tail.includes('%%EOF')) {
+                    throw new Error('PDF 文件数据无效，无法保存');
+                }
+            }
         }
 
         async function saveExport(blob, filename, format, fileHandle) {
@@ -1460,13 +1487,20 @@
             }
 
             const writable = await fileHandle.createWritable();
+            const contents = await blob.arrayBuffer();
             try {
-                await writable.write(blob);
+                await writable.write(contents);
                 await writable.close();
             } catch (error) {
                 await writable.abort();
                 throw error;
             }
+
+            const savedFile = await fileHandle.getFile();
+            if (savedFile.size !== contents.byteLength) {
+                throw new Error(`文件写入不完整：预期 ${contents.byteLength} 字节，实际 ${savedFile.size} 字节`);
+            }
+            await validateExportBlob(savedFile, format);
             return fileHandle.name;
         }
 
@@ -1525,17 +1559,143 @@
                 if (typeof window.html2canvas !== 'function') {
                     throw new Error('导出组件加载失败，请检查网络后重试');
                 }
-                // Use the PNG rendering for PDF as well to avoid reflowing MathJax during PDF generation.
-                const canvas = await window.html2canvas(previewContent, {
-                    scale: 2,
-                    useCORS: true,
-                    backgroundColor: '#ffffff',
-                    onclone: (clonedDocument) => {
-                        clonedDocument.querySelectorAll('.note-image-selected').forEach((image) => {
-                            image.classList.remove('note-image-selected');
+                const exportScale = 2;
+                const mathContainers = Array.from(previewContent.querySelectorAll('mjx-container'))
+                    .filter((container) => container.querySelector('svg'));
+                const mathContainerSvgs = mathContainers.map((container) =>
+                    Array.from(container.querySelectorAll('svg'))
+                        .filter((svg) => !svg.parentElement.closest('svg'))
+                );
+                const mathImages = await Promise.all(
+                    mathContainers.map(async (container, index) => {
+                        const containerRect = container.getBoundingClientRect();
+                        const svgs = mathContainerSvgs[index];
+                        if (!svgs.length || !containerRect.width || !containerRect.height) {
+                            throw new Error('公式尺寸无效，无法导出');
+                        }
+
+                        const raster = document.createElement('canvas');
+                        raster.width = Math.ceil(containerRect.width * exportScale);
+                        raster.height = Math.ceil(containerRect.height * exportScale);
+                        const context = raster.getContext('2d');
+                        if (!context) {
+                            throw new Error('无法创建公式导出画布');
+                        }
+                        context.scale(exportScale, exportScale);
+                        const vectorImages = await Promise.all(svgs.map(async (svg) => {
+                            const svgRect = svg.getBoundingClientRect();
+                            if (!svgRect.width || !svgRect.height) {
+                                throw new Error('公式尺寸无效，无法导出');
+                            }
+                            const vectorImage = new Image();
+                            vectorImage.src = 'data:image/svg+xml;charset=utf-8,' +
+                                encodeURIComponent(new XMLSerializer().serializeToString(svg));
+                            await vectorImage.decode();
+                            return { image: vectorImage, rect: svgRect };
+                        }));
+                        vectorImages.forEach(({ image, rect }) => {
+                            context.drawImage(
+                                image,
+                                rect.left - containerRect.left,
+                                rect.top - containerRect.top,
+                                rect.width,
+                                rect.height
+                            );
                         });
-                    }
-                });
+
+                        const containerStyle = getComputedStyle(container);
+                        return {
+                            src: raster.toDataURL('image/png'),
+                            width: containerRect.width,
+                            height: containerRect.height,
+                            display: containerStyle.display,
+                            marginTop: containerStyle.marginTop,
+                            marginBottom: containerStyle.marginBottom,
+                            verticalAlign: svgs[0].style.verticalAlign
+                        };
+                    })
+                );
+                const mathSvgMarkers = mathContainerSvgs.flatMap((svgs, index) => svgs.map((svg) => {
+                    const previousMarker = svg.getAttribute('data-math-note-export-index');
+                    svg.setAttribute('data-math-note-export-index', String(index));
+                    return { svg, previousMarker };
+                }));
+                // Use the PNG rendering for PDF as well to avoid reflowing MathJax during PDF generation.
+                let canvas;
+                try {
+                    canvas = await window.html2canvas(previewContent, {
+                        scale: exportScale,
+                        useCORS: true,
+                        backgroundColor: '#ffffff',
+                        onclone: (clonedDocument) => {
+                            const clonedMathSvgs = Array.from(
+                                clonedDocument.querySelectorAll(
+                                    '#previewContent svg[data-math-note-export-index]'
+                                )
+                            );
+                            const rootsByIndex = new Map();
+                            clonedMathSvgs.forEach((svg) => {
+                                const index = Number(svg.getAttribute('data-math-note-export-index'));
+                                if (!Number.isInteger(index) || !mathImages[index]) {
+                                    throw new Error('公式索引无效，无法导出');
+                                }
+                                const root = svg.closest('html2canvascustomelement') ||
+                                    svg.closest('mjx-container');
+                                if (!root) {
+                                    throw new Error('无法定位公式，无法导出');
+                                }
+                                if (!rootsByIndex.has(index)) {
+                                    rootsByIndex.set(index, new Set());
+                                }
+                                rootsByIndex.get(index).add(root);
+                            });
+                            if (rootsByIndex.size !== mathImages.length) {
+                                throw new Error('公式数量不匹配，无法导出');
+                            }
+                            mathImages.forEach((formula, index) => {
+                                const roots = Array.from(rootsByIndex.get(index));
+                                if (!roots.length) {
+                                    throw new Error('公式数量不匹配，无法导出');
+                                }
+                                const topLevelRoots = roots.filter((root) =>
+                                    !roots.some((otherRoot) =>
+                                        otherRoot !== root && otherRoot.contains(root)
+                                    )
+                                );
+                                const image = clonedDocument.createElement('img');
+                                image.src = formula.src;
+                                image.style.width = formula.width + 'px';
+                                image.style.height = formula.height + 'px';
+                                if (formula.display === 'block') {
+                                    image.style.display = 'block';
+                                    image.style.marginTop = formula.marginTop;
+                                    image.style.marginBottom = formula.marginBottom;
+                                    image.style.marginLeft = 'auto';
+                                    image.style.marginRight = 'auto';
+                                } else {
+                                    image.style.display = 'inline-block';
+                                    image.style.verticalAlign = formula.verticalAlign;
+                                }
+                                topLevelRoots[0].replaceWith(image);
+                                topLevelRoots.slice(1).forEach((root) => root.remove());
+                            });
+                            clonedDocument.querySelectorAll('mjx-assistive-mml').forEach((math) => {
+                                math.remove();
+                            });
+                            clonedDocument.querySelectorAll('.note-image-selected').forEach((image) => {
+                                image.classList.remove('note-image-selected');
+                            });
+                        }
+                    });
+                } finally {
+                    mathSvgMarkers.forEach(({ svg, previousMarker }) => {
+                        if (previousMarker === null) {
+                            svg.removeAttribute('data-math-note-export-index');
+                        } else {
+                            svg.setAttribute('data-math-note-export-index', previousMarker);
+                        }
+                    });
+                }
 
                 let blob;
                 if (format === 'pdf') {
@@ -1547,6 +1707,7 @@
                     }
                 }
 
+                await validateExportBlob(blob, format);
                 const savedFilename = await saveExport(blob, filename, format, fileHandle);
                 const message = fileHandle
                     ? `✅ 已保存：${savedFilename}`
@@ -1554,6 +1715,7 @@
                 showStatus(message, 'success');
             } catch (error) {
                 if (error.name === 'AbortError') {
+                    showStatus('已取消导出', 'error');
                     return;
                 }
                 console.error('Preview export failed:', error);
